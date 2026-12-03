@@ -50,6 +50,7 @@ import math
 import time
 import copy
 import argparse
+from numbers import Real
 from typing import Dict, Any, List, Optional, Tuple
 
 import numpy as np
@@ -169,14 +170,19 @@ def extract_primary_metric(eval_results: Dict[str, Any], prefer: str = "acc_norm
         return out
     results = eval_results.get("results", {})
     for task, metrics in results.items():
-        if prefer in metrics:
-            out[task] = float(metrics[prefer])
-        elif "acc" in metrics:
-            out[task] = float(metrics["acc"])
-        else:
-            if len(metrics) > 0:
-                k0 = next(iter(metrics.keys()))
-                out[task] = float(metrics[k0])
+        scores = {
+            key: value for key, value in metrics.items()
+            if isinstance(value, Real) and key != "samples"
+            and not key.partition(",")[0].endswith("_stderr")
+        }
+        if scores:
+            # The harness uses both bare metric names and metric,filter keys.
+            selected = next(
+                (key for metric in (prefer, "acc") for key in scores
+                 if key == metric or key.partition(",")[0] == metric),
+                next(iter(scores)),
+            )
+            out[task] = float(scores[selected])
     return out
 
 
@@ -1167,12 +1173,6 @@ def run_rq6(args):
     ensure_cuda()
     seed_all(args.seed)
 
-    # ... Define Categories ...
-    target_categories = [
-        "self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
-        "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj"
-    ]
-
     # 1. Measure Baseline Load Time
     print("Measuring Baseline Load Time...")
     t0 = time.perf_counter()
@@ -1198,7 +1198,8 @@ def run_rq6(args):
     print(f"Total Baseline End-to-End Time: {t_base_total:.4f} s")
 
     # 3. Profile Decode Time for All Matrices
-    print("Profiling Decode Time for all 224 matrices...")
+    mats = iter_matrices_with_filter(model)
+    print(f"Profiling decode time for all {len(mats)} matrices...")
     
     # Configuration for compression (needed to generate payload)
     cfg = {
@@ -1216,27 +1217,13 @@ def run_rq6(args):
         "scale_eps": args.scale_eps,
     }
     
-    category_times = {c: [] for c in target_categories}
+    category_times = {name: [] for _, name, _ in mats}
     total_decode_time = 0.0
-    
-    # Iterate all matrices
-    mats = list(core.iter_model_2d_matrices(model))
     
     # Pre-warm GPU
     torch.cuda.synchronize()
     
-    for idx, (layer_i, name, w) in enumerate(mats):
-        # Identify category
-        cat = None
-        for c in target_categories:
-            if str(name).endswith(c): # name is usually just "self_attn.q_proj"
-                 if str(name) == c:
-                     cat = c
-                     break
-        if cat is None:
-            # Fallback or skip? Llama3 structure is fixed, should match.
-            continue
-
+    for idx, (_, name, w) in enumerate(mats):
         if w.device.type != "cuda":
              w = w.to("cuda") # Ensure cuda for bench
 
@@ -1271,7 +1258,7 @@ def run_rq6(args):
         torch.cuda.synchronize()
         dt = time.perf_counter() - t_start
         
-        category_times[cat].append(dt)
+        category_times[name].append(dt)
         total_decode_time += dt
         
         print(f"[{idx+1}/{len(mats)}] {name} decode: {dt*1000:.2f} ms")

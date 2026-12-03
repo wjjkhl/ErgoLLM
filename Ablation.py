@@ -111,20 +111,7 @@ def get_lm_eval_tasks(task_args):
 
 
 def extract_primary_metric(eval_results: Dict[str, Any], prefer: str = "acc_norm") -> Dict[str, float]:
-    out = {}
-    if eval_results is None:
-        return out
-    results = eval_results.get("results", {})
-    for task, metrics in results.items():
-        if prefer in metrics:
-            out[task] = float(metrics[prefer])
-        elif "acc" in metrics:
-            out[task] = float(metrics["acc"])
-        else:
-            if len(metrics) > 0:
-                k0 = next(iter(metrics.keys()))
-                out[task] = float(metrics[k0])
-    return out
+    return exp.extract_primary_metric(eval_results, prefer=prefer)
 
 
 def mean_metric(d: Dict[str, float]) -> float:

@@ -496,9 +496,13 @@ def plot_analysis1(out_path: str,
         # smooth
         xb, yb = bin_smooth(ts_k.astype(np.int64), hz_k.astype(np.float64), w_k.astype(np.int64), bin_size=64)
 
-        ax3.plot(xb, yb, linewidth=2.0, color="#1f77b4", label="Empirical hazard (binned)")
+        if yb.size:
+            ax3.plot(xb, yb, linewidth=2.0, color="#1f77b4", label="Empirical hazard (binned)")
+            ax3.set_ylim(0.0, max(0.02, float(np.nanmax(yb) * 1.25)))
+        else:
+            ax3.text(0.05, 0.95, "Too few hits for empirical hazard",
+                     transform=ax3.transAxes, va="top")
         ax3.axhline(float(p_hat), linestyle="--", linewidth=2.0, color="#D62728", label="Geometric hazard p")
-        ax3.set_ylim(0.0, max(0.02, float(np.nanmax(yb) * 1.25)))
         ax3.grid(True, alpha=0.25)
         ax3.set_xlabel("t (theta)")
         # FIXED: Use \geq instead of \ge
