@@ -155,31 +155,3 @@ python reproduction/scripts/codec_roundtrip_cpu_audit.py
 Other variants: `full`, `no_transport`, `no_scaling`, `no_multistage`, `seed3048`, `seed3049`, `seed3050`, `strict_eps`, and `loose_eps`. Use the corrected zero-cap driver for the no-patch ablation. The 5% and 10% patch caps are conditional equivalence checks against the full configuration, and the no-Rice comparison is a fixed-length byte counterfactual, not an independent model evaluation.
 
 The matrix probes target zero-based layer 10 `self_attn.q_proj` of LLaMA-3-8B. The corrected distance/precision probe is a single-matrix diagnostic. The anisotropy script checks all down-projection layers. The integer codec test runs on CPU and refuses to overwrite its existing report. For histogram diagnostics, run `python reproduction/scripts/mechanism_statistics_fixed.py --help`.
-
-General exploratory utilities:
-
-```bash
-python analysis.py --model_path "$ERGOLLM_LLAMA3_MODEL" \
-  --dtype float16 --layer 10 --name self_attn.q_proj \
-  --out_dir outputs/mechanism --analysis all
-
-python experiments.py rq5 --help
-python experiments.py rq6 --help
-python Ablation.py --help
-bash run_all.sh --help
-```
-
-These general utilities have different default task lists and metrics. Use the dedicated reproduction drivers for the paper's protocol. The historical matched-budget SVD/PQ/RVQ implementation (Table 6) is not included. Timing depends on the device and workload; shared-device measurements are not isolated inference benchmarks.
-
-## Repository layout
-
-| Path | Purpose |
-|---|---|
-| `compression_core.py` | Orbit generation, transport, residual search, scaling, patching, and index encoding/decoding |
-| `main.py` | Compression, payload export, and model decoding |
-| `eval_adapter.py`, `eval_baseline.py` | Generic evaluation and original-model evaluation |
-| `experiments.py`, `Ablation.py`, `analysis.py` | General ablation, sensitivity, timing, and mechanism analysis |
-| `run_all.sh` | General batch launcher |
-| `reproduction/scripts/` | Paper-protocol evaluation, diagnostics, scoring, and validation |
-
-Local outputs in `reproduction/results/`, `reproduction/logs/`, `compressed_output/`, and `outputs/` are ignored by Git, along with model files and caches. Do not commit generated artifacts. The comment-free source revision retains the compression algorithm; the cap validator recognizes the two explicitly pinned, algorithm-equivalent core revisions for new and historical reports.
