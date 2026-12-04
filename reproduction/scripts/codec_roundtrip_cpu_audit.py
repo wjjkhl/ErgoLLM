@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Bounded CPU audit of the exact frozen fixed/Rice integer index codecs.
-
-No model files, datasets, GPUs, queues, or pre-existing result files are used.
-The tested codec functions are extracted unchanged from the frozen source AST.
-Independent scalar little-endian packing checks the wire format as well as
-integer round trips. Generated test indices are synthetic, never model weights.
-"""
 from __future__ import annotations
 import ast
 import collections
@@ -29,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = ROOT.parent / "compression_core.py"
 OUTPUT = ROOT / "results/codec_roundtrip_cpu_audit.json"
 OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-EXPECTED = "18ff91fdb7982f49d386e5b5cf9c3ebf48321adb20bb5bc480c4ef329b29f18c"
+EXPECTED = "6573488979696e9c89e786dc164f9a89199453b05939c8b90e4889f7dd669634"
 NAMES = (
     "pack_fixed_bits_i32", "unpack_fixed_bits_i32",
     "pack_bool_to_i32", "unpack_i32_to_bool",
@@ -54,7 +47,6 @@ tree = ast.parse(source_text)
 nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in NAMES]
 assert {n.name for n in nodes} == set(NAMES)
 namespace = {"torch": torch, "math": math}
-# Reuse the original function AST nodes and decorators without textual changes.
 exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), "exec"), namespace)
 locations = {}
 lines = source_text.splitlines(keepends=True)
@@ -66,7 +58,6 @@ for node in nodes:
 
 
 class ScalarBits:
-    """Independent scalar bitstream specification, least-significant bit first."""
     def __init__(self):
         self.words, self.word, self.used, self.total = [], 0, 0, 0
 
@@ -257,8 +248,6 @@ try:
     all_values = torch.arange(U, dtype=torch.int64)
     fixed_case(all_values, "all_legal_values_ascending")
     fixed_case(all_values.flip(0), "all_legal_values_descending")
-    # Every legal symbol is exercised for every supported Rice parameter. Splitting
-    # caps the temporary unary arrays, not the legal-value coverage.
     for k in range(21):
         chunks = split_rice(all_values, k, "all_legal_values_k" + str(k))
         coverage.append(dict(k=k, distinct_legal_values=U, first_value=0,
@@ -279,7 +268,6 @@ try:
         )
         for tag, theta in patterns:
             fixed_case(theta, tag + "_length" + str(n))
-        # A distinct strided input exercises non-contiguous input handling.
         stride = torch.arange(n * 2, dtype=torch.int64)[::2].remainder(U)
         buffer = torch.empty(n * 2, dtype=torch.int64)
         buffer[::2] = stride
@@ -306,7 +294,6 @@ try:
     for name, theta in distributions.items():
         fixed_case(theta, "seed3047_" + name)
         best_case(theta, "seed3047_" + name)
-        # Direct Rice checks at observed/common stage widths use bounded subchunks.
         for k in (8,11,13,14):
             split_rice(theta, k, "seed3047_" + name)
     assert set(selected_codecs) == {"rice", "fixed"}, "Both adaptive branches must be exercised"

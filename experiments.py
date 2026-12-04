@@ -1,47 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-experiments.py
-
-Implements ACL paper experiments for:
-
-RQ4 (Each innovation's necessity):
-    - first-hit vs argmin search
-    - transport (Gaussian inverse-CDF) vs no-transport baseline
-    - row/rowcol scaling contribution
-    - multi-stage residual coding contribution
-    - constrained patch contribution
-    - Rice coding contribution
-
-RQ5 (Stability & sensitivity):
-    - random seed variance
-    - epsilon schedule sensitivity
-    - patch cap sensitivity
-
-RQ6 (Inference acceleration):
-    - Full model decoding latency profiling (7 categories).
-    - End-to-end overhead comparison (Load + Decode + Infer vs Load + Infer).
-
-This script is built on top of your existing codebase:
-  - compression_core.py
-  - eval_adapter.py
-
-IMPORTANT correctness note:
-  When running multiple variants with decode/eval, the model weights are mutated.
-  To avoid "compressing already-mutated weights", this script loads a *fresh model*
-  for each variant/run in RQ4/RQ5.
-
-Typical usage:
-  python experiments.py rq4 --model_path /path/to/Meta-Llama-3-8B --after_root ./after_rq --do_eval
-  python experiments.py rq5 --model_path /path/to/Meta-Llama-3-8B --after_root ./after_rq --do_eval \
-      --seeds 3047 3048 3049 --patch_caps 0.0 0.05 0.10 0.15
-  python experiments.py rq6 --model_path /path/to/Meta-Llama-3-8B --after_root ./after_rq \
-      --bench_transfer --bench_generate --layer 0 --name self_attn.q_proj
-
-Outputs:
-  - JSON results + plots under after_root/plots/
-  - Compressed artifacts under after_root/<rq>/<variant_name>/
-"""
 
 import os
 import re
@@ -61,9 +18,6 @@ import compression_core as core
 import eval_adapter
 
 
-# ============================================================
-# Basic utilities
-# ============================================================
 
 def ensure_cuda():
     if not torch.cuda.is_available():
@@ -102,7 +56,6 @@ def tensor_bytes(obj) -> int:
 
 
 def move_to_device(obj: Any, device: torch.device):
-    """Recursively move all tensors in a nested structure to the specified device."""
     if torch.is_tensor(obj):
         return obj.to(device)
     if isinstance(obj, dict):
@@ -115,16 +68,11 @@ def move_to_device(obj: Any, device: torch.device):
 
 
 def load_fresh_model_and_tokenizer(model_path: str, dtype: torch.dtype, device_map: str):
-    """
-    Load a fresh model+tokenizer. Needed when we decode/evaluate multiple variants
-    to avoid compressing already-mutated weights.
-    """
     model, tokenizer = core.load_model(model_path, torch_dtype=dtype, device_map=device_map)
     return model, tokenizer
 
 
 def release_model(model):
-    """Best-effort GPU memory cleanup between runs."""
     try:
         del model
     except Exception:
@@ -136,9 +84,6 @@ def release_model(model):
 
 
 def get_lm_eval_tasks(task_args):
-    """
-    Same mapping as main.py, plus allowing direct lm_eval task names.
-    """
     mapping = {
         "wiki": "wikitext",
         "lmb": "lambada_openai",
@@ -161,10 +106,6 @@ def get_lm_eval_tasks(task_args):
 
 
 def extract_primary_metric(eval_results: Dict[str, Any], prefer: str = "acc_norm") -> Dict[str, float]:
-    """
-    Convert lm_eval results into a task->metric_value dict using a preferred metric if present.
-    Falls back to 'acc' then the first available metric.
-    """
     out = {}
     if eval_results is None:
         return out
@@ -176,7 +117,6 @@ def extract_primary_metric(eval_results: Dict[str, Any], prefer: str = "acc_norm
             and not key.partition(",")[0].endswith("_stderr")
         }
         if scores:
-            # The harness uses both bare metric names and metric,filter keys.
             selected = next(
                 (key for metric in (prefer, "acc") for key in scores
                  if key == metric or key.partition(",")[0] == metric),
@@ -186,18 +126,11 @@ def extract_primary_metric(eval_results: Dict[str, Any], prefer: str = "acc_norm
     return out
 
 
-# ============================================================
-# Variant compression with toggles (firsthit/transport/codec)
-# ============================================================
 
 @torch.no_grad()
 def transport_linear(x_u01: torch.Tensor, mu: torch.Tensor, sigma: torch.Tensor) -> torch.Tensor:
-    """
-    "No-transport" baseline: map uniform -> centered uniform (matched variance),
-    then scale to match (mu,sigma) only at second moment.
-    """
     x = x_u01.clamp(1e-6, 1 - 1e-6).float()
-    z = (2.0 * x - 1.0) * math.sqrt(3.0)  # makes std ~1
+    z = (2.0 * x - 1.0) * math.sqrt(3.0)
     y = mu.float() + sigma.float() * z
     return y.half()
 
@@ -217,7 +150,7 @@ def code_from_theta_variant(theta: torch.Tensor, mu: torch.Tensor, sigma: torch.
                            x0: torch.Tensor, alpha: torch.Tensor,
                            transport_kind: str) -> torch.Tensor:
     x = torch.frac(x0[None, :].float() + theta[:, None].float() * alpha[None, :].float())
-    return transport_dispatch(x, mu, sigma, transport_kind)  # fp16
+    return transport_dispatch(x, mu, sigma, transport_kind)
 
 
 @torch.no_grad()
@@ -234,10 +167,6 @@ def search_theta_firsthit_chunked_variant(
     group_subchunk: int = 8192,
     transport_kind: str = "gaussian",
 ):
-    """
-    First-hit search with pluggable transport.
-    Faithful copy of core.search_theta_firsthit_chunked, except using transport_dispatch.
-    """
     device = Wg.device
     assert device.type == "cuda"
     G, K = Wg.shape
@@ -324,10 +253,6 @@ def search_theta_argmin_chunked_variant(
     group_subchunk: int = 8192,
     transport_kind: str = "gaussian",
 ) -> torch.Tensor:
-    """
-    Argmin baseline: scan all U codewords, return best theta.
-    Uses the same transport (gaussian/linear) to build codewords.
-    """
     device = Wg.device
     assert device.type == "cuda"
     G, K = Wg.shape
@@ -363,10 +288,6 @@ def search_theta_argmin_chunked_variant(
 
 @torch.no_grad()
 def encode_theta_variant(theta: torch.Tensor, U: int, codec_mode: str):
-    """
-    Return (encoded_dict, payload_bytes)
-    encoded_dict must be compatible with core.decode_theta_best.
-    """
     if codec_mode == "best":
         return core.encode_theta_best(theta, U)
     if codec_mode == "fixed":
@@ -403,14 +324,10 @@ def compress_matrix_variant(
     scale_mode: str,
     scale_iters: int,
     scale_eps: float,
-    # variant toggles
     search_mode: str = "firsthit",
     transport_kind: str = "gaussian",
     codec_mode: str = "best",
 ) -> Dict[str, Any]:
-    """
-    Faithful reproduction of core.compress_matrix with knobs for ablations.
-    """
     assert W2d.is_cuda and W2d.ndim == 2
     device = W2d.device
     torch.manual_seed(int(seed))
@@ -419,7 +336,6 @@ def compress_matrix_variant(
     out_dim, in_dim = W.shape
     orig_N = int(out_dim * in_dim)
 
-    # scaling
     if scale_mode == "rowcol":
         row_s, col_s = core.compute_rowcol_scales(W, iters=int(scale_iters), eps=float(scale_eps))
         V = (W.float() / row_s[:, None].float() / col_s[None, :].float()).half()
@@ -434,7 +350,6 @@ def compress_matrix_variant(
     else:
         raise ValueError(f"Unknown scale_mode: {scale_mode}")
 
-    # flatten + pad to multiple K
     V_flat = V.flatten()
     padded_N = int(V_flat.numel())
     if padded_N % K != 0:
@@ -445,7 +360,6 @@ def compress_matrix_variant(
     G = padded_N // K
     Vg = V_flat.view(G, K).contiguous()
 
-    # original W padded for error/patch
     W_flat = W.flatten()
     if padded_N > orig_N:
         W_flat = torch.cat([W_flat, torch.zeros(padded_N - orig_N, device=device, dtype=torch.float16)], dim=0)
@@ -500,7 +414,6 @@ def compress_matrix_variant(
             "codec_mode": str(codec_mode),
         })
 
-    # reconstruct V -> W_hat in original space (pre-patch)
     Vg_hat = Csum.half()
     V_hat = Vg_hat.reshape(-1)[:orig_N].view(out_dim, in_dim).contiguous()
     W_hat = (V_hat.float() * row_s[:, None].float() * col_s[None, :].float()).half()
@@ -553,9 +466,6 @@ def compress_matrix_variant(
 
 @torch.no_grad()
 def decode_matrix_variant(payload: Dict[str, Any], device: torch.device) -> torch.Tensor:
-    """
-    Decode payload produced by compress_matrix_variant, honoring per-stage transport.
-    """
     K = int(payload["K"])
     U = int(payload["U"])
     padded_N = int(payload["padded_N"])
@@ -582,7 +492,6 @@ def decode_matrix_variant(payload: Dict[str, Any], device: torch.device) -> torc
     V_hat = Vg_hat.reshape(-1)[:orig_N].view(out_dim, in_dim).contiguous()
     W_hat = (V_hat.float() * row_s[:, None].float() * col_s[None, :].float()).half()
 
-    # patch in W-space
     W_hat_flat = W_hat.flatten()
     if padded_N > orig_N:
         W_hat_flat = torch.cat([W_hat_flat, torch.zeros(padded_N - orig_N, device=device, dtype=torch.float16)], dim=0)
@@ -597,9 +506,6 @@ def decode_matrix_variant(payload: Dict[str, Any], device: torch.device) -> torc
     return flat.view(out_dim, in_dim).contiguous()
 
 
-# ============================================================
-# Model-level compression/decompression runners (subset aware)
-# ============================================================
 
 def iter_matrices_with_filter(model, matrix_regex: Optional[str] = None, matrix_limit: Optional[int] = None):
     mats = list(core.iter_model_2d_matrices(model))
@@ -708,7 +614,6 @@ def compress_all_and_save_variant(
     manifest_path = os.path.join(after_dir, "manifest.json")
     save_json(manifest_path, manifest)
 
-    # Summarize payload bytes
     disk_bytes = os.path.getsize(manifest_path)
     payload_bytes = 0
     theta_bytes = 0
@@ -773,9 +678,6 @@ def decode_all_from_dir_and_load_variant(model, after_dir: str, matrix_regex: Op
     return {"avg_decode_ms": float(total_ms / max(1, len(mats))), "num_matrices": len(mats)}
 
 
-# ============================================================
-# Plotting helpers
-# ============================================================
 
 def plot_bar_comparison(out_path: str, title: str, labels: List[str], values: List[float], ylabel: str):
     fig = plt.figure(figsize=(8, 3.8))
@@ -819,9 +721,6 @@ def plot_box(out_path: str, title: str, data: Dict[str, List[float]], ylabel: st
     plt.close(fig)
 
 
-# ============================================================
-# RQ4: Each innovation's necessity
-# ============================================================
 
 def run_rq4(args):
     ensure_cuda()
@@ -850,7 +749,6 @@ def run_rq4(args):
         "scale_eps": args.scale_eps,
     }
 
-    # 6 innovation ablations
     variants = [
         ("full", {"search_mode": "firsthit", "transport_kind": "gaussian", "codec_mode": "best"}),
         ("no_firsthit_argmin", {"search_mode": "argmin", "transport_kind": "gaussian", "codec_mode": "best"}),
@@ -951,9 +849,6 @@ def run_rq4(args):
     print(f"Plots saved under: {plot_root}")
 
 
-# ============================================================
-# RQ5: Stability & sensitivity
-# ============================================================
 
 def parse_eps_schedules(schedules: List[str]) -> List[List[float]]:
     out = []
@@ -997,7 +892,6 @@ def run_rq5(args):
 
     results = {"seed": [], "eps_schedule": [], "patch_cap": []}
 
-    # ---- A: seed variance ----
     for s in args.seeds:
         print("\n" + "=" * 90)
         print(f"[RQ5] Seed run: {s}")
@@ -1036,7 +930,6 @@ def run_rq5(args):
 
         release_model(model)
 
-    # ---- B: eps schedule ----
     eps_schedules = parse_eps_schedules(args.eps_schedules)
     for i, sch in enumerate(eps_schedules):
         print("\n" + "=" * 90)
@@ -1078,7 +971,6 @@ def run_rq5(args):
 
         release_model(model)
 
-    # ---- C: patch cap ----
     for cap in args.patch_caps:
         print("\n" + "=" * 90)
         print(f"[RQ5] Patch cap run: {cap}")
@@ -1120,7 +1012,6 @@ def run_rq5(args):
     out_json = os.path.join(out_root, "rq5_all_results.json")
     save_json(out_json, results)
 
-    # Plots (non-empty only)
     if len(results["patch_cap"]) >= 2:
         xs = [r["patch_cap"] for r in results["patch_cap"]]
         ys = [r["remain_rmse_mean"] for r in results["patch_cap"]]
@@ -1137,9 +1028,6 @@ def run_rq5(args):
     print(f"Plots saved under: {plot_root}")
 
 
-# ============================================================
-# RQ6: Inference acceleration
-# ============================================================
 
 @torch.no_grad()
 def benchmark_generate_tps(
@@ -1173,7 +1061,6 @@ def run_rq6(args):
     ensure_cuda()
     seed_all(args.seed)
 
-    # 1. Measure Baseline Load Time
     print("Measuring Baseline Load Time...")
     t0 = time.perf_counter()
     dtype_map = {"float16": torch.float16, "bfloat16": torch.bfloat16, "float32": torch.float32}
@@ -1181,9 +1068,7 @@ def run_rq6(args):
     t_load = time.perf_counter() - t0
     print(f"Baseline Load Time: {t_load:.4f} s")
 
-    # 2. Measure Baseline Inference Time
     print("Measuring Baseline Inference Time...")
-    # Use args for batch/len
     gen_stats = benchmark_generate_tps(
         model, tokenizer,
         batch_size=int(args.gen_batch_size),
@@ -1197,11 +1082,9 @@ def run_rq6(args):
     t_base_total = t_load + t_infer
     print(f"Total Baseline End-to-End Time: {t_base_total:.4f} s")
 
-    # 3. Profile Decode Time for All Matrices
     mats = iter_matrices_with_filter(model)
     print(f"Profiling decode time for all {len(mats)} matrices...")
     
-    # Configuration for compression (needed to generate payload)
     cfg = {
         "K": args.K, "U": args.U, "B": args.B,
         "eps_list": list(args.eps_list),
@@ -1220,15 +1103,12 @@ def run_rq6(args):
     category_times = {name: [] for _, name, _ in mats}
     total_decode_time = 0.0
     
-    # Pre-warm GPU
     torch.cuda.synchronize()
     
     for idx, (_, name, w) in enumerate(mats):
         if w.device.type != "cuda":
-             w = w.to("cuda") # Ensure cuda for bench
+             w = w.to("cuda")
 
-        # Compress to get payload (overhead not counted in decode time)
-        # We use a fast setting or the requested setting? Requested is safer for accuracy.
         payload = compress_matrix_variant(
             W2d=w,
             K=int(cfg["K"]), U=int(cfg["U"]), B=int(cfg["B"]),
@@ -1248,8 +1128,6 @@ def run_rq6(args):
             codec_mode="best"
         )
         
-        # Benchmark Decode
-        # Ensure payload on GPU
         payload_gpu = move_to_device(payload, w.device)
         
         torch.cuda.synchronize()
@@ -1263,7 +1141,6 @@ def run_rq6(args):
         
         print(f"[{idx+1}/{len(mats)}] {name} decode: {dt*1000:.2f} ms")
 
-    # 4. Calculate Averages and Save
     avg_times = {}
     for cat, times in category_times.items():
         if len(times) > 0:
@@ -1271,8 +1148,6 @@ def run_rq6(args):
         else:
             avg_times[cat] = 0.0
             
-    # 5. E2E Comparison
-    # "端到端额外增加的时间" = total_decode_time
     overhead_ratio = total_decode_time / t_base_total
     
     results = {
@@ -1289,7 +1164,6 @@ def run_rq6(args):
         "all_matrix_times_ms": {k: [t * 1000.0 for t in v] for k, v in category_times.items()}
     }
     
-    # Save JSON
     out_root = os.path.join(args.after_root, "rq6")
     mkdir(out_root)
     plot_root = os.path.join(args.after_root, "plots")
@@ -1297,11 +1171,9 @@ def run_rq6(args):
     
     save_json(os.path.join(out_root, "rq6_full_profile.json"), results)
     
-    # 6. Visualization
     cats = list(avg_times.keys())
-    # Sort for consistency
     cats_sorted = sorted(cats)
-    vals = [avg_times[c] * 1000.0 for c in cats_sorted] # ms
+    vals = [avg_times[c] * 1000.0 for c in cats_sorted]
     
     plot_bar_comparison(
         os.path.join(plot_root, "rq6_decode_time_per_category.png"),
@@ -1319,9 +1191,6 @@ def run_rq6(args):
     print("="*50)
 
 
-# ============================================================
-# CLI
-# ============================================================
 
 def build_arg_parser():
     p = argparse.ArgumentParser("Experiments for ACL submission (RQ4-6).")
@@ -1340,12 +1209,10 @@ def build_arg_parser():
         sp.add_argument("--do_eval", action="store_true")
         sp.add_argument("--primary_metric", type=str, default="acc_norm")
 
-        # Subset control
         sp.add_argument("--matrix_regex", type=str, default=None,
                         help="Regex over 'layer{idx}:<name>' to select matrices, e.g. 'layer0:.*q_proj'")
         sp.add_argument("--matrix_limit", type=int, default=None, help="Limit number of matrices for quick runs.")
 
-        # Compression hyperparams
         sp.add_argument("--K", type=int, default=4)
         sp.add_argument("--U", type=int, default=16384)
         sp.add_argument("--B", type=int, default=4096)
@@ -1354,12 +1221,10 @@ def build_arg_parser():
         sp.add_argument("--seed", type=int, default=3047)
         sp.add_argument("--group_subchunk", type=int, default=8192)
 
-        # Scaling
         sp.add_argument("--scale_mode", type=str, default="rowcol", choices=["rowcol", "row", "none"])
         sp.add_argument("--scale_iters", type=int, default=1)
         sp.add_argument("--scale_eps", type=float, default=1e-6)
 
-        # Patch constraints
         sp.add_argument("--target_max_abs", type=float, default=0.004)
         sp.add_argument("--target_mean_abs", type=float, default=5e-4)
         sp.add_argument("--target_rmse", type=float, default=8e-4)

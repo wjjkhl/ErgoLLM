@@ -59,7 +59,6 @@ for name,updates in configs:
         C=orig_code(theta,a["mu"],a["sigma"],a["x0"],a["alpha"]).float()
         R=a["Wg"].float()
         true_dist=((R-C)**2).sum(1)
-        # Exact selected codeword dot, rounded to FP16 as in the matrix-product output.
         dot_half=(R*C).sum(1).half().float()
         proxy=(R*R).sum(1)+(C*C).sum(1)-2*dot_half
         eps2=float(a["eps"])**2

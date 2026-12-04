@@ -1,33 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""analysis.py
-
-Mechanism analysis (two analyses + visualizations) built on top of the provided
-codebase (compression_core.py + experiments.py).
-
-This version FIXES the issue you observed:
-  - The overall θ distribution from first-hit can look "non-geometric" because
-    it is typically a MIXTURE:
-       (i) groups that actually HIT within ε  -> true hitting-time samples;
-      (ii) groups that NEVER HIT within ε     -> fall back to argmin (≈uniform).
-
-Therefore, Analysis 1 is redesigned to:
-  1) explicitly separate HIT vs MISS groups;
-  2) fit a *TRUNCATED geometric* model on HIT-only θ (since θ∈[0,U-1]);
-  3) plot ECDF (overall), survival (hit-only + fit), and hazard (memoryless test).
-
-Analysis 2 (patch tail) is kept, but the plot is improved with a zoomed inset.
-
-Usage:
-  python analysis.py --model_path /path/to/Meta-Llama-3-8B --out_dir ./analysis_out \
-      --layer 0 --name self_attn.q_proj --analysis all
-
-  # Only Analysis 1:
-  python analysis.py ... --analysis hittingtime --eps 0.18
-
-  # Only Analysis 2:
-  python analysis.py ... --analysis patch --eps_list 0.15 0.08 0.05 --refine_list 64 64 64
-"""
 
 import os
 import math
@@ -46,9 +17,6 @@ import compression_core as core
 import experiments as exp
 
 
-# ---------------------------
-# Utilities
-# ---------------------------
 
 
 def ensure_cuda():
@@ -118,9 +86,6 @@ def prepare_groups(W2d: torch.Tensor, K: int, scale_mode: str, scale_iters: int,
     return Vg, meta
 
 
-# ---------------------------
-# Search primitives for Analysis 1
-# ---------------------------
 
 
 @torch.no_grad()
@@ -134,7 +99,6 @@ def search_theta_argmin_dist_chunked(
     B: int,
     group_subchunk: int = 8192,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """Argmin over the virtual codebook; returns (besttheta, bestdist)."""
     device = Wg.device
     assert device.type == "cuda"
     G, K = Wg.shape
@@ -150,8 +114,8 @@ def search_theta_argmin_dist_chunked(
         curB = min(B, U - s)
 
         x = core.orbit_block(s, curB, x0, alpha)
-        C = core.transport_gaussian(x, mu, sigma)          # [curB,K]
-        Cnorm = (C.float() ** 2).sum(dim=1)                # [curB]
+        C = core.transport_gaussian(x, mu, sigma)
+        Cnorm = (C.float() ** 2).sum(dim=1)
 
         for st in range(0, G, group_subchunk):
             ed = min(G, st + group_subchunk)
@@ -183,15 +147,6 @@ def search_theta_firsthit_raw_chunked(
     refine_R: int,
     group_subchunk: int = 8192,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
-    """First-hit search that returns raw θ and a found mask.
-
-    Returns:
-      theta_raw: int64 [G], equals -1 for MISS groups (never hit within ε).
-      found: bool [G], True iff a hit exists within ε (within the scanned horizon U).
-
-    This function is intentionally "analysis-friendly": it does NOT fall back
-    to argmin indices for MISS groups.
-    """
     device = Wg.device
     assert device.type == "cuda"
     G, K = Wg.shape
@@ -208,8 +163,8 @@ def search_theta_firsthit_raw_chunked(
         curB = min(B, U - s)
 
         x = core.orbit_block(s, curB, x0, alpha)
-        C = core.transport_gaussian(x, mu, sigma)          # [curB,K]
-        Cnorm = (C.float() ** 2).sum(dim=1)                # [curB]
+        C = core.transport_gaussian(x, mu, sigma)
+        Cnorm = (C.float() ** 2).sum(dim=1)
 
         idx_nf_all = notfound.nonzero(as_tuple=False).flatten()
         if idx_nf_all.numel() == 0:
@@ -258,9 +213,6 @@ def search_theta_firsthit_raw_chunked(
     return theta, found
 
 
-# ---------------------------
-# Distributions + fitting
-# ---------------------------
 
 
 def ecdf(x: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
@@ -298,23 +250,12 @@ def compute_theta_bytes(theta: torch.Tensor, U: int) -> Dict[str, Any]:
 
 
 def _safe_exp(x: float) -> float:
-    # exp underflows for x < ~ -745 in float64
     if x < -745.0:
         return 0.0
     return float(math.exp(x))
 
 
 def fit_truncated_geometric_mle(theta: np.ndarray, U: int) -> float:
-    """MLE for geometric(p) on {0,1,2,...} conditioned on T < U.
-
-    Model:
-      P(T=t | T<U) = p (1-p)^t / (1-(1-p)^U),  t=0..U-1
-
-    We maximize log-likelihood via bisection on the derivative.
-
-    Returns:
-      p_hat in (0,1).
-    """
     t = theta.astype(np.int64)
     n = int(t.size)
     if n <= 0:
@@ -326,7 +267,6 @@ def fit_truncated_geometric_mle(theta: np.ndarray, U: int) -> float:
 
     def dL(p: float) -> float:
         q = 1.0 - p
-        # Use exp(U log q) for stability
         logq = math.log(max(q, 1e-300))
         qU = _safe_exp(U * logq)
         qUm1 = _safe_exp((U - 1) * logq) if U >= 1 else 1.0
@@ -335,16 +275,12 @@ def fit_truncated_geometric_mle(theta: np.ndarray, U: int) -> float:
         if denom <= 0.0:
             denom = 1e-30
 
-        # d/dp log(1-q^U) = U q^{U-1} / (1-q^U)
         term3 = (U * qUm1) / denom
         return (n / p) - (s / (1.0 - p)) - (n * term3)
 
-    # Bisection (dL is positive near 0, negative near 1)
     f_lo = dL(lo)
     f_hi = dL(hi)
-    # Rare numeric corner-case fallback
     if not (f_lo > 0.0 and f_hi < 0.0):
-        # fallback to untruncated MLE (still reasonable when U >> mean)
         mean_t = float(t.mean())
         p0 = 1.0 / (mean_t + 1.0 + 1e-12)
         return float(min(max(p0, 1e-9), 1.0 - 1e-9))
@@ -360,12 +296,7 @@ def fit_truncated_geometric_mle(theta: np.ndarray, U: int) -> float:
 
 
 def truncated_geometric_survival(p: float, U: int, tline: np.ndarray) -> np.ndarray:
-    """Survival for geometric conditioned on T<U.
-
-    S(t) = P(T >= t | T<U) = (q^t - q^U) / (1 - q^U), for t=0..U
-    """
     q = 1.0 - float(p)
-    # compute q^t with exp(t log q)
     logq = math.log(max(q, 1e-300))
     qU = _safe_exp(U * logq)
     denom = 1.0 - qU
@@ -381,7 +312,6 @@ def truncated_geometric_survival(p: float, U: int, tline: np.ndarray) -> np.ndar
 
 
 def hazard_from_samples(theta: np.ndarray, max_t: int) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute empirical hazard h(t)=P(T=t | T>=t) up to max_t."""
     t = theta.astype(np.int64)
     t = t[(t >= 0) & (t <= max_t)]
     if t.size == 0:
@@ -396,7 +326,6 @@ def hazard_from_samples(theta: np.ndarray, max_t: int) -> Tuple[np.ndarray, np.n
 
 
 def bin_smooth(ts: np.ndarray, ys: np.ndarray, ws: np.ndarray, bin_size: int) -> Tuple[np.ndarray, np.ndarray]:
-    """Weighted bin-averaging for a noisy curve."""
     if ts.size == 0:
         return ts, ys
     n = int(ts.size)
@@ -416,9 +345,6 @@ def bin_smooth(ts: np.ndarray, ys: np.ndarray, ws: np.ndarray, bin_size: int) ->
     return xb, yb
 
 
-# ---------------------------
-# Plotting
-# ---------------------------
 
 
 def plot_analysis1(out_path: str,
@@ -429,12 +355,10 @@ def plot_analysis1(out_path: str,
                    theta_hit: np.ndarray,
                    hit_ratio: float,
                    p_hat: float):
-    """3-panel visualization for Analysis 1."""
 
     fig = plt.figure(figsize=(16.0, 4.6))
     gs = fig.add_gridspec(1, 3, width_ratios=[1.05, 1.05, 1.0], wspace=0.28)
 
-    # (1) ECDF overall
     ax1 = fig.add_subplot(gs[0, 0])
     x_a, y_a = ecdf(theta_argmin + 1)
     x_f, y_f = ecdf(theta_firsthit_final + 1)
@@ -449,12 +373,9 @@ def plot_analysis1(out_path: str,
     ax1.set_title("Analysis 1A: θ ECDF (overall)")
     ax1.legend(loc="lower right", frameon=True)
 
-    # (2) Survival on hit-only + fit (truncated geometric)
     ax2 = fig.add_subplot(gs[0, 1])
 
-    # Empirical survival for hit-only
     xs_h, ys_h = survival(theta_hit.astype(np.int64))
-    # Fit curve
     t_max = int(min(U - 1, np.quantile(theta_hit.astype(np.float64), 0.995))) if theta_hit.size > 0 else 0
     tline = np.arange(0, max(1, t_max + 1), dtype=np.int64)
     ys_fit = truncated_geometric_survival(p_hat, U=U, tline=tline) if theta_hit.size > 0 else np.ones_like(tline, dtype=np.float64)
@@ -463,13 +384,11 @@ def plot_analysis1(out_path: str,
     ax2.semilogy(tline, ys_fit, linestyle="--", linewidth=2.0, color="#D62728",
                  label=f"Truncated geometric fit (p={p_hat:.2e})")
 
-    # Optional: show mixture effect (overall) lightly
     xs_all, ys_all = survival(theta_firsthit_final.astype(np.int64))
     ax2.semilogy(xs_all, np.maximum(ys_all, 1e-12), linewidth=1.2, color="#1f77b4", alpha=0.25, label="(overall)")
 
     ax2.grid(True, alpha=0.25)
     ax2.set_xlabel(r"$t$ (theta)")
-    # FIXED: Use \geq instead of \ge to avoid mathtext parsing errors
     ax2.set_ylabel(r"$P(\theta \geq t)$ (log scale)")
     ax2.set_title("Analysis 1B: Hit-only Tail + Truncated Geometric Fit")
     ax2.legend(loc="upper right", frameon=True)
@@ -481,19 +400,16 @@ def plot_analysis1(out_path: str,
              fontsize=10,
              bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#999999", alpha=0.9))
 
-    # (3) Hazard (memoryless test)
     ax3 = fig.add_subplot(gs[0, 2])
     if theta_hit.size > 0:
         max_t = int(min(U - 1, np.quantile(theta_hit.astype(np.float64), 0.995)))
         ts, hz, surv_counts = hazard_from_samples(theta_hit, max_t=max_t)
 
-        # keep only where we have enough remaining samples to reduce noise
         keep = surv_counts >= max(256, int(0.001 * theta_hit.size))
         ts_k = ts[keep]
         hz_k = hz[keep]
         w_k = surv_counts[keep]
 
-        # smooth
         xb, yb = bin_smooth(ts_k.astype(np.int64), hz_k.astype(np.float64), w_k.astype(np.int64), bin_size=64)
 
         if yb.size:
@@ -505,7 +421,6 @@ def plot_analysis1(out_path: str,
         ax3.axhline(float(p_hat), linestyle="--", linewidth=2.0, color="#D62728", label="Geometric hazard p")
         ax3.grid(True, alpha=0.25)
         ax3.set_xlabel("t (theta)")
-        # FIXED: Use \geq instead of \ge
         ax3.set_ylabel(r"$h(t)=P(T=t\mid T\geq t)$")
         ax3.set_title("Analysis 1C: Hazard ≈ constant ⇒ memoryless")
         ax3.legend(loc="upper right", frameon=True)
@@ -524,7 +439,6 @@ def plot_analysis2(out_path: str,
                    maxabs_post: np.ndarray,
                    target_max_abs: float,
                    patched_ratio: float):
-    """Tail survival of per-group max abs error before/after patch (semi-log y) with inset zoom."""
 
     fig = plt.figure(figsize=(8.0, 4.6))
     ax = fig.add_subplot(1, 1, 1)
@@ -544,7 +458,6 @@ def plot_analysis2(out_path: str,
     ax.set_title(f"Analysis 2: Patch Fixes the Tail (patched_ratio≈{patched_ratio*100:.2f}%)")
     ax.legend(loc="upper right", frameon=True)
 
-    # Inset zoom near the target threshold
     axins = inset_axes(ax, width="48%", height="48%", loc="upper left", borderpad=1.0)
     axins.semilogy(xs0, np.maximum(ys0, 1e-12), linewidth=1.6, color="#444444")
     axins.semilogy(xs1, np.maximum(ys1, 1e-12), linewidth=1.6, color="#1f77b4")
@@ -561,9 +474,6 @@ def plot_analysis2(out_path: str,
     plt.close(fig)
 
 
-# ---------------------------
-# Main analyses
-# ---------------------------
 
 
 def run_analysis_hittingtime(args, model):
@@ -581,7 +491,6 @@ def run_analysis_hittingtime(args, model):
     alpha = torch.rand(K, device=Vg.device, dtype=torch.float32)
     alpha = alpha / (alpha.norm() + 1e-12)
 
-    # 1) First-hit raw (hit / miss)
     t0 = time.perf_counter()
     theta_raw, found = search_theta_firsthit_raw_chunked(
         Vg, mu, sigma, x0, alpha,
@@ -592,7 +501,6 @@ def run_analysis_hittingtime(args, model):
     torch.cuda.synchronize()
     t_firsthit = (time.perf_counter() - t0) * 1000.0
 
-    # 2) Argmin + bestdist (for miss fill + sanity)
     t0 = time.perf_counter()
     theta_a, bestdist = search_theta_argmin_dist_chunked(
         Vg, mu, sigma, x0, alpha,
@@ -602,24 +510,19 @@ def run_analysis_hittingtime(args, model):
     torch.cuda.synchronize()
     t_argmin = (time.perf_counter() - t0) * 1000.0
 
-    # Fill miss with argmin (matches compression_core behavior)
     theta_f_final = torch.where(found, theta_raw, theta_a)
 
-    # hit ratio
     hit_ratio = float(found.float().mean().item())
 
-    # Sanity: hitable ratio via argmin distance
     eps2 = float(args.eps * args.eps)
     hitable_ratio = float((bestdist <= eps2).float().mean().item())
 
-    # Hit-only theta values
     theta_hit = theta_raw[found]
 
     theta_f_np = theta_f_final.detach().cpu().numpy().astype(np.int64)
     theta_a_np = theta_a.detach().cpu().numpy().astype(np.int64)
     theta_hit_np = theta_hit.detach().cpu().numpy().astype(np.int64)
 
-    # Fit truncated geometric on hit-only
     p_hat = fit_truncated_geometric_mle(theta_hit_np, U=int(args.U)) if theta_hit_np.size > 0 else float("nan")
 
     out_fig = os.path.join(args.out_dir, "analysis1_hitting_time_v2.png")
@@ -634,7 +537,6 @@ def run_analysis_hittingtime(args, model):
         p_hat=p_hat,
     )
 
-    # Coding bytes summary
     bytes_f = compute_theta_bytes(theta_f_final, U=int(args.U))
     bytes_a = compute_theta_bytes(theta_a, U=int(args.U))
 
@@ -714,7 +616,6 @@ def run_analysis_patch(args, model):
         codec_mode=str(variant["codec_mode"]),
     )
 
-    # Decode pre-patch
     payload_nopatch = copy.deepcopy(payload)
     K = int(payload["K"])
     device = W2d.device
@@ -726,7 +627,6 @@ def run_analysis_patch(args, model):
     W_hat_pre = exp.decode_matrix_variant(payload_nopatch, device=device)
     W_hat_post = exp.decode_matrix_variant(payload, device=device)
 
-    # Build padded group errors in W-space
     orig_N = int(payload["orig_N"])
     padded_N = int(payload["padded_N"])
     G = padded_N // K
@@ -773,7 +673,6 @@ def run_analysis_patch(args, model):
             "targets_used": payload["targets_used"],
         }, f, ensure_ascii=False, indent=2)
 
-    # A simple programmatic success check
     remain_ok = (
         float(payload["patch_stats"]["remain_max_abs"]) <= float(args.target_max_abs) + 1e-12
         and float(payload["patch_stats"]["remain_mean_abs"]) <= float(args.target_mean_abs) + 1e-12
@@ -796,27 +695,22 @@ def build_parser():
     p.add_argument("--layer", type=int, default=0)
     p.add_argument("--name", type=str, default="self_attn.q_proj")
 
-    # Common
     p.add_argument("--seed", type=int, default=3047)
     p.add_argument("--K", type=int, default=4)
     p.add_argument("--U", type=int, default=16384)
     p.add_argument("--B", type=int, default=4096)
     p.add_argument("--group_subchunk", type=int, default=8192)
 
-    # Analysis 1
     p.add_argument("--eps", type=float, default=0.18)
     p.add_argument("--refine_R", type=int, default=64)
 
-    # Analysis 2 (multi-stage)
     p.add_argument("--eps_list", type=float, nargs="+", default=[0.15, 0.08, 0.05])
     p.add_argument("--refine_list", type=int, nargs="+", default=[64, 64, 64])
 
-    # Scaling
     p.add_argument("--scale_mode", type=str, default="rowcol", choices=["rowcol", "row", "none"])
     p.add_argument("--scale_iters", type=int, default=1)
     p.add_argument("--scale_eps", type=float, default=1e-6)
 
-    # Patch constraints
     p.add_argument("--target_max_abs", type=float, default=0.004)
     p.add_argument("--target_mean_abs", type=float, default=5e-4)
     p.add_argument("--target_rmse", type=float, default=8e-4)

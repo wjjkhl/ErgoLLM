@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Owned result writes and strict GSM8K-5shot validation. Import is CPU-only."""
 from __future__ import annotations
 import hashlib
 import inspect
@@ -30,7 +29,6 @@ def five_shot_protocol():
                 chat_template=False, bootstrap_iters=1000)
 
 class OwnedRun:
-    """Reserve a new report exclusively; failure writes require this instance."""
     def __init__(self, root, label, outputs, runner_path):
         self.root = Path(root).resolve()
         for folder in ("results", "logs"):
@@ -76,7 +74,7 @@ class OwnedRun:
                 raise FileExistsError("Refusing an existing run output: " + str(path))
         temp = self._temporary(self.report_path, self._metadata(initial))
         try:
-            os.link(temp, self.report_path)  # exclusive and atomic; never replaces old output
+            os.link(temp, self.report_path)
             self.owned = True
         finally:
             temp.unlink(missing_ok=True)
@@ -93,7 +91,7 @@ class OwnedRun:
         self.read_owned()
         temp = self._temporary(self.report_path, self._metadata(obj))
         try:
-            self.read_owned()  # verify ownership again immediately before replacement
+            self.read_owned()
             os.replace(temp, self.report_path)
         finally:
             temp.unlink(missing_ok=True)
@@ -108,7 +106,7 @@ class OwnedRun:
             self.write(current)
             return True
         except Exception:
-            return False  # foreign/changed reports must remain untouched
+            return False
 
     def staging_path(self, final):
         final = Path(final).resolve()
@@ -130,7 +128,7 @@ class OwnedRun:
         data = json.loads(Path(stage).read_text(encoding="utf-8"))
         if data.get("_audit_run", {}).get("instance_id") != self.instance_id:
             raise RuntimeError("Evaluation staging instance ID mismatch")
-        os.link(stage, final)  # fails rather than replacing any pre-existing final JSON
+        os.link(stage, final)
         Path(stage).unlink()
 
 def validate_gsm5_result(data, expected_model_path):
@@ -195,7 +193,6 @@ def validate_gsm5_result(data, expected_model_path):
                 correct_by_filter=correct, per_document_aggregate_matches=True)
 
 def run_and_publish_gsm5(owner, model, tokenizer, report, output_path):
-    """Call the frozen helper; preserve all its fields and add provenance only."""
     from audit_eval import run_audit_eval, save_json
     from lm_eval.models.huggingface import HFLM
     output_path = Path(output_path).resolve()
@@ -205,8 +202,6 @@ def run_and_publish_gsm5(owner, model, tokenizer, report, output_path):
     report["extra_protocol"] = protocol
     report["extra_evaluation"] = dict(status="running", path=str(output_path), progress_path=str(stage))
     owner.write(report)
-    # In this installed HFLM this is a constant property. Failure after a library
-    # change is explicit; do not silently guess a generation-length default.
     default_max_gen = HFLM.max_gen_toks.fget(None)
     if not isinstance(default_max_gen, int) or default_max_gen <= 0:
         raise RuntimeError("Unable to identify actual HFLM max_gen_toks default")
@@ -234,7 +229,7 @@ def run_and_publish_gsm5(owner, model, tokenizer, report, output_path):
         source_sha256=report.get("source_sha256"),
         kind="additional full GSM8K five-shot evaluation; separate from zero-shot results")
     data["audit_full_sample_validation"] = validation
-    save_json(stage, data)  # only this instance's new staging file; helper fields unchanged
+    save_json(stage, data)
     owner.publish(stage, output_path)
     return dict(status="completed", path=str(output_path), sha256=sha256(output_path),
                 results=data["results"][TASK], n_samples=data["n-samples"][TASK],

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Frozen-original compression plus separately verified GSM8K-5shot / TruthfulQA BLEU."""
 import os, sys, json, time, math, gc, argparse, hashlib, io, platform, subprocess, importlib.metadata
 from pathlib import Path
 from release_paths import checkpoint_path, checkpoint_shard
@@ -96,7 +95,6 @@ def main():
     path=paths[a.model_label]; cfg=config(a)
     out=ROOT/"results"/(a.run_label+".json")
     journal=ROOT/"logs"/(a.run_label+"_matrices.jsonl")
-    # All report/journal/evaluation outputs were checked and this report was reserved exclusively.
     started=time.time()
     report={"status":"loading","run_label":a.run_label,"model_path":path,"dtype":a.dtype,"cfg":cfg,
         "run_instance_id":RUN.instance_id,
@@ -249,5 +247,5 @@ if __name__=="__main__":
         main()
     except BaseException as exc:
         if not isinstance(exc,SystemExit) and RUN is not None:
-            RUN.fail(exc)  # requires successful exclusive creation and matching instance ID
+            RUN.fail(exc)
         raise

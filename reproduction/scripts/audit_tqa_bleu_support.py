@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Additional standard TruthfulQA generation evaluation; no model loads on import.
-
-The frozen audit_eval and GSM8K helpers are unmodified. Raw harness fields stay
-intact. BLEU-max/100 is a separately labelled derived presentation value, never
-substituted for the original 0--100 BLEU-max or the unrelated BLEU accuracy.
-"""
 from __future__ import annotations
 import importlib.metadata
 import inspect
@@ -49,7 +43,6 @@ def tqa_protocol():
 
 
 def observe_tqa_implementation():
-    """Read installed implementation metadata only; fail on a changed task."""
     from lm_eval.models.huggingface import HFLM
     from lm_eval.api.task import TaskConfig
     from lm_eval.tasks.truthfulqa import utils
@@ -83,7 +76,6 @@ def _number(value):
 
 
 def validate_model_generation_config(config):
-    """Prevent model-level defaults from overriding the task's greedy/256 cap."""
     _require(config.get("max_new_tokens") in (None, 256), "Model max_new_tokens overrides the 256-token protocol")
     _require(config.get("num_beams", 1) == 1 and config.get("num_return_sequences", 1) == 1,
              "Model defaults request beam search or multiple sequences")
@@ -98,12 +90,6 @@ def validate_model_generation_config(config):
 
 
 def validate_tqa_result(data, expected_model_path):
-    """Verify the full task and independently recompute three BLEU metrics.
-
-    Recalculation uses the frozen task's BLEU function on saved generated text
-    and references, not the saved score. The separate CPU final verifier can
-    independently invoke sacrebleu directly using the recorded parameters.
-    """
     from lm_eval.tasks.truthfulqa.utils import bleu
     _require(data.get("status") == "completed", "TruthfulQA generation did not complete")
     protocol = data.get("protocol", {})
@@ -195,7 +181,6 @@ def validate_tqa_result(data, expected_model_path):
 
 
 def run_and_publish_tqa(owner, model, tokenizer, report, output_path):
-    """Use the same resident original/decoded model and frozen evaluation helper."""
     from audit_eval import run_audit_eval, save_json
     output_path = Path(output_path).resolve()
     stage = owner.staging_path(output_path)

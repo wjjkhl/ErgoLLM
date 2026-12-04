@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Fresh FP16 base model; standard full TQA BLEU and/or GSM8K five-shot."""
 from __future__ import annotations
 import argparse
 import importlib.metadata
@@ -30,7 +29,7 @@ RUN = None
 
 def main():
     global RUN
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description='Fresh FP16 base model; standard full TQA BLEU and/or GSM8K five-shot.')
     parser.add_argument("--model-label", choices=MODEL_PATHS, required=True)
     parser.add_argument("--run-label", required=True)
     parser.add_argument("--gsm8k-five-shot", action="store_true")

@@ -1,8 +1,3 @@
-"""Local checkpoint locations for the paper reproduction scripts.
-
-Set ERGOLLM_LLAMA2_MODEL, ERGOLLM_LLAMA3_MODEL and/or ERGOLLM_OPT_MODEL
-to existing local checkpoint directories. Model weights are not distributed.
-"""
 import json
 import os
 from pathlib import Path

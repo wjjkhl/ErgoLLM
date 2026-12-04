@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Corrected CPU statistics for truncated hit-time histograms.
-
-Uses the full hit-only histogram on [0, U). The conditional geometric hazard
-is not constant, and truncating a plot must not remove tail observations from
-its risk sets. These are derived statistics, not additional GPU experiments.
-"""
 from __future__ import annotations
 import argparse
 import hashlib
@@ -15,13 +9,11 @@ import numpy as np
 from scipy.optimize import brentq
 
 def truncated_mean_from_x(x: float, U: int) -> float:
-    """E[T | T<U] for lambda=-log(1-p), x=lambda*U; stable at x=0."""
     if x == 0:
         return (U - 1) / 2.0
     if x < 0:
         raise ValueError("x must be nonnegative")
     if x < 0.01:
-        # Bernoulli expansion avoids subtracting two terms of order 1/lambda.
         invU = 1.0 / U
         return ((U - 1) / 2.0
                 - (U - invU) * x / 12.0

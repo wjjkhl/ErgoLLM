@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Full-model strict-zero patch ablation; isolated correction of the frozen cap=0 bug.
-
-One process runs exactly one LLaMA-3-8B variant, starting from fresh FP16 weights.
-No model or compressed-weight checkpoint is written. Only JSON/JSONL evidence
-is persisted. Select one GPU with CUDA_VISIBLE_DEVICES.
-"""
 from __future__ import annotations
 import argparse
 import collections
@@ -120,7 +114,6 @@ def choose_patch_groups_strict_zero(
     err_gk, target_max_abs, target_mean_abs, target_rmse, max_patch_ratio,
     relax_factor=1.5, max_relax_iters=12,
 ):
-    """Intended no-patch ablation: zero is a hard budget, with no target relaxation."""
     if float(max_patch_ratio) != 0.0:
         raise ValueError("Strict-zero override is only valid for max_patch_ratio=0")
     if err_gk.ndim != 2 or err_gk.numel() == 0:
@@ -147,7 +140,7 @@ def choose_patch_groups_strict_zero(
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description='Full-model strict-zero patch ablation; isolated correction of the frozen cap=0 bug.')
     parser.add_argument("--variant", choices=VARIANTS, required=True)
     parser.add_argument("--run-label", required=True)
     parser.add_argument("--model-path", default=checkpoint_path("llama3"))
@@ -287,7 +280,6 @@ def main():
             loaded_error = error_metrics(loaded.float() - original)
             groups = int(payload["padded_N"]) // cfg["K"]
             if payload["orig_N"] != payload["padded_N"]:
-                # Accounting supports padding, but this LLaMA model has none.
                 raise RuntimeError("Unexpected padding in audited LLaMA matrix")
             components = {
                 "theta_bytes": sum(tensor_bytes(stage["encoded"])

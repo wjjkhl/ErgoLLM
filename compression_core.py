@@ -7,9 +7,6 @@ import numpy as np
 from tqdm import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-# ============================================================
-# Core Compression Logic (Unchanged)
-# ============================================================
 
 class CUDATimer:
     def __init__(self):
@@ -200,8 +197,8 @@ def search_theta_firsthit_chunked(
         curB = min(B, U - s)
 
         x = orbit_block(s, curB, x0, alpha)
-        C = transport_gaussian(x, mu, sigma)                 # [curB,K]
-        Cnorm = (C.float() ** 2).sum(dim=1)                  # [curB]
+        C = transport_gaussian(x, mu, sigma)
+        Cnorm = (C.float() ** 2).sum(dim=1)
 
         idx_nf_all = notfound.nonzero(as_tuple=False).flatten()
         if idx_nf_all.numel() == 0:
@@ -258,26 +255,17 @@ def search_theta_firsthit_chunked(
 @torch.no_grad()
 def code_from_theta(theta, mu, sigma, x0, alpha):
     x = torch.frac(x0[None, :].float() + theta[:, None].float() * alpha[None, :].float())
-    return transport_gaussian(x, mu, sigma)  # fp16
+    return transport_gaussian(x, mu, sigma)
 
 @torch.no_grad()
 def encode_theta_best(theta: torch.Tensor, U: int):
-    """
-    Return:
-      enc: dict with fields:
-        {"codec":"rice", "k":..., "unary_len":..., "unary_packed":..., "rem_packed":...}
-        or {"codec":"fixed", "m":..., "packed":...}
-      bytes_est: estimated tensor payload bytes of enc
-    """
     device = theta.device
     G = theta.numel()
 
-    # fixed
     m_fixed = int(math.ceil(math.log2(U)))
     fixed_packed = pack_fixed_bits_i32(theta, m_fixed)
     fixed_bytes = int(fixed_packed.numel() * fixed_packed.element_size())
 
-    # rice
     mean_theta = float(theta.float().mean().item())
     k_rice = max(0, min(16, int(round(math.log2(mean_theta + 1.0)))))
     unary_packed, unary_len, rem_packed = rice_encode(theta, k_rice)
@@ -332,21 +320,17 @@ def _to_cpu(obj):
 
 @torch.no_grad()
 def compute_rowcol_scales(W: torch.Tensor, iters: int = 1, eps: float = 1e-6):
-    """
-    W: fp16 on CUDA
-    Return: row_scale [out], col_scale [in] in fp16
-    """
     X = W.float()
     out_dim, in_dim = X.shape
     row_scale = torch.ones(out_dim, device=W.device, dtype=torch.float32)
     col_scale = torch.ones(in_dim, device=W.device, dtype=torch.float32)
 
     for _ in range(iters):
-        rs = torch.sqrt((X * X).mean(dim=1) + eps * eps)   # [out]
+        rs = torch.sqrt((X * X).mean(dim=1) + eps * eps)
         X = X / rs[:, None]
         row_scale = row_scale * rs
 
-        cs = torch.sqrt((X * X).mean(dim=0) + eps * eps)   # [in]
+        cs = torch.sqrt((X * X).mean(dim=0) + eps * eps)
         X = X / cs[None, :]
         col_scale = col_scale * cs
 
@@ -354,7 +338,7 @@ def compute_rowcol_scales(W: torch.Tensor, iters: int = 1, eps: float = 1e-6):
 
 @torch.no_grad()
 def choose_patch_groups_capped(
-    err_gk: torch.Tensor,        # [G,K] float32 in ORIGINAL space
+    err_gk: torch.Tensor,
     target_max_abs: float,
     target_mean_abs: float,
     target_rmse: float,
@@ -362,19 +346,10 @@ def choose_patch_groups_capped(
     relax_factor: float = 1.5,
     max_relax_iters: int = 12,
 ):
-    """
-    Returns:
-      selected [G] bool
-      final_targets dict
-      stats dict
-    Strategy:
-      - try satisfy targets, but if selected too many groups -> relax targets multiplicatively.
-      - if still too many, cap by selecting highest per_max among selected to fit budget.
-    """
     abs_err = err_gk.abs()
-    per_max = abs_err.max(dim=1).values                  # [G]
-    per_sumabs = abs_err.sum(dim=1)                      # [G]
-    per_sumsq = (err_gk * err_gk).sum(dim=1)             # [G]
+    per_max = abs_err.max(dim=1).values
+    per_sumabs = abs_err.sum(dim=1)
+    per_sumsq = (err_gk * err_gk).sum(dim=1)
 
     G, K = err_gk.shape
     denom = float(G * K)
@@ -387,25 +362,21 @@ def choose_patch_groups_capped(
     def select_with_targets(_tmax, _tmean, _trmse):
         selected = per_max > _tmax
 
-        # mean constraint
         if _tmean > 0:
             total_sumabs = float(per_sumabs.sum().item())
             removed_sumabs = float(per_sumabs[selected].sum().item()) if selected.any() else 0.0
             remaining_sumabs = total_sumabs - removed_sumabs
             need_remove = remaining_sumabs - _tmean * denom
             if need_remove > 0:
-                # pick more groups by largest per_sumabs
                 mask = ~selected
                 scores = per_sumabs.clone()
                 scores[~mask] = -1.0
                 k = min(int(mask.sum().item()), budget - int(selected.sum().item()))
                 if k > 0:
                     topv, topi = torch.topk(scores, k=k, largest=True)
-                    # heuristic: keep those with positive scores
                     add = topv > 0
                     selected[topi[add]] = True
 
-        # rmse constraint
         if _trmse > 0:
             total_sumsq = float(per_sumsq.sum().item())
             removed_sumsq = float(per_sumsq[selected].sum().item()) if selected.any() else 0.0
@@ -436,10 +407,9 @@ def choose_patch_groups_capped(
         sel_cnt = int(selected.sum().item())
         relax_steps += 1
 
-    # final hard cap if still over budget
     if sel_cnt > budget and budget > 0:
         idx = selected.nonzero(as_tuple=False).flatten()
-        scores = per_max[idx]  # prioritize max violation
+        scores = per_max[idx]
         k = min(budget, idx.numel())
         top = torch.topk(scores, k=k, largest=True).indices
         keep_idx = idx[top]
@@ -448,7 +418,6 @@ def choose_patch_groups_capped(
         selected = selected2
         sel_cnt = int(selected.sum().item())
 
-    # measure remaining (unpatched) error stats
     rem = ~selected
     if rem.any():
         rem_err = err_gk[rem]
@@ -475,13 +444,11 @@ def compress_matrix(
     K: int, U: int, B: int,
     eps_list, refine_list,
     seed: int, group_subchunk: int,
-    # targets + patch cap
     target_max_abs: float,
     target_mean_abs: float,
     target_rmse: float,
     max_patch_ratio: float,
-    # scaling
-    scale_mode: str,          # "rowcol" or "row" or "none"
+    scale_mode: str,
     scale_iters: int,
     scale_eps: float,
 ):
@@ -493,7 +460,6 @@ def compress_matrix(
     out_dim, in_dim = W.shape
     orig_N = out_dim * in_dim
 
-    # scaling
     if scale_mode == "rowcol":
         row_s, col_s = compute_rowcol_scales(W, iters=scale_iters, eps=scale_eps)
         V = (W.float() / row_s[:, None].float() / col_s[None, :].float()).half()
@@ -506,7 +472,6 @@ def compress_matrix(
         col_s = torch.ones(in_dim, device=device, dtype=torch.float16)
         V = W
 
-    # flatten + pad to multiple K
     V_flat = V.flatten()
     padded_N = int(V_flat.numel())
     if padded_N % K != 0:
@@ -517,13 +482,11 @@ def compress_matrix(
     G = padded_N // K
     Vg = V_flat.view(G, K).contiguous()
 
-    # original W padded for error/patch
     W_flat = W.flatten()
     if padded_N > orig_N:
         W_flat = torch.cat([W_flat, torch.zeros(padded_N - orig_N, device=device, dtype=torch.float16)], dim=0)
     Wg = W_flat.view(G, K).contiguous()
 
-    # N-stage residual coding on Vg
     stages = []
     Rg = Vg
     Csum = torch.zeros_like(Vg, dtype=torch.float32)
@@ -539,7 +502,7 @@ def compress_matrix(
             Rg, mu, sigma, x0, alpha,
             U=U, B=B, eps=float(eps), refine_R=int(refine_R), group_subchunk=group_subchunk
         )
-        C = code_from_theta(theta, mu, sigma, x0, alpha).float()  # [G,K]
+        C = code_from_theta(theta, mu, sigma, x0, alpha).float()
         Csum = Csum + C
         Rg = (Rg.float() - C).half()
 
@@ -554,7 +517,6 @@ def compress_matrix(
             "refine_R": int(refine_R),
         })
 
-    # reconstruct V -> W_hat in original space
     Vg_hat = Csum.half()
     V_flat_hat = Vg_hat.reshape(-1)[:orig_N].view(out_dim, in_dim).contiguous()
     W_hat = (V_flat_hat.float() * row_s[:, None].float() * col_s[None, :].float()).half()
@@ -564,7 +526,7 @@ def compress_matrix(
         W_hat_flat = torch.cat([W_hat_flat, torch.zeros(padded_N - orig_N, device=device, dtype=torch.float16)], dim=0)
     Wg_hat = W_hat_flat.view(G, K)
 
-    err = (Wg_hat.float() - Wg.float())  # [G,K] float32
+    err = (Wg_hat.float() - Wg.float())
 
     selected, final_targets, patch_stats = choose_patch_groups_capped(
         err,
@@ -626,7 +588,6 @@ def decode_matrix(payload: dict, device: torch.device):
     V_hat = Vg_hat.reshape(-1)[:orig_N].view(out_dim, in_dim).contiguous()
     W_hat = (V_hat.float() * row_s[:, None].float() * col_s[None, :].float()).half()
 
-    # patch in W-space
     W_hat_flat = W_hat.flatten()
     if padded_N > orig_N:
         W_hat_flat = torch.cat([W_hat_flat, torch.zeros(padded_N - orig_N, device=device, dtype=torch.float16)], dim=0)
@@ -640,9 +601,6 @@ def decode_matrix(payload: dict, device: torch.device):
     flat = Wg_hat.reshape(-1)[:orig_N]
     return flat.view(out_dim, in_dim).contiguous()
 
-# ============================================================
-# Helpers
-# ============================================================
 def load_model(model_path, torch_dtype=torch.float16, device_map="cuda"):
     print(f"\nLoading model from: {model_path}")
     tokenizer = AutoTokenizer.from_pretrained(
@@ -662,13 +620,9 @@ def load_model(model_path, torch_dtype=torch.float16, device_map="cuda"):
     return model, tokenizer
 
 def iter_model_2d_matrices(model):
-    """
-    Iterates over 2D linear layer weights for Llama-2/3 and OPT-6.7b models.
-    """
     model_type = getattr(model.config, "model_type", "llama").lower()
     
     if "llama" in model_type:
-        # Works for Llama 2 and Llama 3
         layers = model.model.layers
         for i, layer in enumerate(layers):
             yield (i, "self_attn.q_proj", layer.self_attn.q_proj.weight)
@@ -680,8 +634,6 @@ def iter_model_2d_matrices(model):
             yield (i, "mlp.down_proj", layer.mlp.down_proj.weight)
             
     elif "opt" in model_type:
-        # Works for OPT 6.7B and similar
-        # OPT usually stores layers in model.model.decoder.layers
         layers = model.model.decoder.layers
         for i, layer in enumerate(layers):
             yield (i, "self_attn.k_proj", layer.self_attn.k_proj.weight)
@@ -693,7 +645,6 @@ def iter_model_2d_matrices(model):
             
     else:
         print(f"Warning: Model type '{model_type}' not explicitly supported by iterator. Trying generic Llama-like iteration.")
-        # Fallback to Llama structure or return empty if unsafe
         if hasattr(model, "model") and hasattr(model.model, "layers"):
              layers = model.model.layers
              for i, layer in enumerate(layers):
@@ -749,7 +700,6 @@ def compression_report(after_dir: str):
         scale_bytes += tensor_bytes(p.get("row_scale", None)) + tensor_bytes(p.get("col_scale", None))
         patch_bytes += tensor_bytes(p.get("patch", {}))
 
-        # theta streams live in stages[].encoded
         st = p.get("stages", [])
         for s in st:
             theta_bytes += tensor_bytes(s.get("encoded", {}))
@@ -779,7 +729,6 @@ def compression_report(after_dir: str):
 def compress_all_and_save(model, after_dir, cfg, allow_overwrite=False):
     os.makedirs(after_dir, exist_ok=True)
     
-    # Dynamically select iterator based on model type
     mats = list(iter_model_2d_matrices(model))
     
     print(f"\nFound {len(mats)} 2D matrices. Start compression to: {after_dir}")
@@ -860,7 +809,6 @@ def decode_all_from_dir_and_load(model, after_dir):
         manifest = json.load(f)
     mp = {(e["layer"], e["name"]): e["file"] for e in manifest["entries"]}
 
-    # Check model type consistency if possible
     saved_type = manifest.get("model_type", "unknown")
     current_type = getattr(model.config, "model_type", "unknown")
     if saved_type != "unknown" and saved_type != current_type:

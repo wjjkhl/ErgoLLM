@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Offline, auditable lm-evaluation-harness adapter for the 2026-12-02 audit.
-
-The original project is not modified. This module uses unmodified installed task
-definitions and normal Hugging Face dataset caches. It does NOT monkeypatch
-datasets.load_dataset, change labels, alter prompts, or average unlike metrics.
-"""
 from __future__ import annotations
 import os
 for _key in ("HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE", "TRANSFORMERS_OFFLINE"):
@@ -31,11 +25,6 @@ VERIFIED_DATASET_CACHE = Path(
 ).expanduser().resolve()
 
 def configure_verified_dataset_cache():
-    """Pin the exact cache whose full datasets passed the audit preflight.
-
-    Updating both the environment and datasets.config also works after datasets
-    was imported by the caller. No alternate dataset or task is substituted.
-    """
     import datasets
     before = {
         "environment": os.environ.get("HF_DATASETS_CACHE"),
@@ -82,7 +71,6 @@ def save_json(path, obj):
 
 @contextlib.contextmanager
 def offline_network():
-    """Deny external IPv4/IPv6 connects; local IPC remains available."""
     original = socket.socket.connect
     def local_only(sock, address):
         if sock.family in (socket.AF_INET, socket.AF_INET6):
@@ -183,13 +171,6 @@ def preflight(tasks=ALL_TASKS, output_path=None):
 def run_audit_eval(model, tokenizer, tasks=("piqa",), output_path=None,
                    batch_size=4, num_fewshot=0, limit=None, seed=3047,
                    log_samples=False, bootstrap_iters=1000):
-    """Evaluate a preloaded original or reconstructed model, one full task at a time.
-
-    Returns standard results, n-samples, versions, configs dictionaries plus
-    audit metadata and the harness raw result per task. Checkpoints after each task.
-    limit=None is the full official evaluation split. Accuracy values are 0..1.
-    Set log_samples=True when paired document-level records are required.
-    """
     cache_route = configure_verified_dataset_cache()
     import torch
     import lm_eval

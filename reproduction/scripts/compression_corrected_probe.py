@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-"""NEW corrected-method measurements; never a replacement of historical raw logs.
-Select one GPU with CUDA_VISIBLE_DEVICES.
-No model weights or compressed payload files are saved.
-"""
 import os,sys,ast,json,time,math,types,hashlib
 from pathlib import Path
 from typing import Tuple

@@ -1,7 +1,4 @@
 #!/usr/bin/env python3
-"""Read-only CPU validator for the conditional cap=5/10/15 equivalence proof.
-No torch import, model loading, GPU use, or changes to source/model/result input.
-"""
 import argparse
 import datetime
 import hashlib
@@ -11,7 +8,8 @@ from pathlib import Path
 import sys
 from release_paths import checkpoint_path, checkpoint_shard
 
-EXPECTED_CORE_SHA = "18ff91fdb7982f49d386e5b5cf9c3ebf48321adb20bb5bc480c4ef329b29f18c"
+EXPECTED_CORE_SHA = "6573488979696e9c89e786dc164f9a89199453b05939c8b90e4889f7dd669634"
+LEGACY_CORE_SHA = "18ff91fdb7982f49d386e5b5cf9c3ebf48321adb20bb5bc480c4ef329b29f18c"
 SHAPES = {
     "self_attn.q_proj": [4096, 4096],
     "self_attn.k_proj": [1024, 4096],
@@ -58,7 +56,7 @@ def audit_cap_equivalence(record):
     source = record.get("source_sha256")
     if isinstance(source, dict):
         source = source.get("compression_core.py")
-    if source != EXPECTED_CORE_SHA:
+    if source not in (EXPECTED_CORE_SHA, LEGACY_CORE_SHA):
         failures.append(("core_sha", source))
     rows = record.get("matrices", [])
     if (len(rows) != 224 or record.get("matrix_count") != 224
@@ -146,7 +144,7 @@ def reject_nonfinite(token):
     raise ValueError("Nonfinite JSON constant: " + token)
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__)
+    parser=argparse.ArgumentParser(description='Read-only CPU validator for the conditional cap=5/10/15 equivalence proof.')
     parser.add_argument("input",help="Full completed LLaMA-3 K4-quality run JSON")
     parser.add_argument("--output",help="Optional new result file; existing files are refused")
     args=parser.parse_args()
@@ -163,6 +161,7 @@ def main():
                   input_sha256=hashlib.sha256(raw).hexdigest(),
                   validator_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   reviewed_core_sha256=EXPECTED_CORE_SHA,
+                  compatible_historical_core_sha256=LEGACY_CORE_SHA,
                   checked_utc=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                   gpu_used=False)
     result=safe(result)

@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""Full-model ablation/sensitivity audit using the frozen original variant code.
-
-One process runs exactly one LLaMA-3-8B variant, starting from fresh FP16 weights.
-No model or compressed-weight checkpoint is written. Only JSON/JSONL evidence
-is persisted. Select one GPU with CUDA_VISIBLE_DEVICES.
-"""
 from __future__ import annotations
 import argparse
 import collections
@@ -115,7 +109,7 @@ def package_versions():
     return out
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description='Full-model ablation/sensitivity audit using the frozen original variant code.')
     parser.add_argument("--variant", choices=VARIANTS, required=True)
     parser.add_argument("--run-label", required=True)
     parser.add_argument("--model-path", default=checkpoint_path("llama3"))
@@ -251,7 +245,6 @@ def main():
             loaded_error = error_metrics(loaded.float() - original)
             groups = int(payload["padded_N"]) // cfg["K"]
             if payload["orig_N"] != payload["padded_N"]:
-                # Accounting supports padding, but this LLaMA model has none.
                 raise RuntimeError("Unexpected padding in audited LLaMA matrix")
             components = {
                 "theta_bytes": sum(tensor_bytes(stage["encoded"])

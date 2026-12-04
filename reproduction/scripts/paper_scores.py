@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""Compute the seven-task mean used in Table 1 of the paper from raw eval JSON.
-
-Run with one or more evaluation reports for a single configuration.
-Reports may be combined for classification or separate for each task.
-Requires full test sets; use --allow-subset only for exploratory checks.
-This script uses bleu_acc, not normalized BLEU or MC2, and GSM8K strict-match
-with five-shot prompting. No published scores are embedded.
-"""
 import argparse
 import json
 import math
@@ -23,7 +15,7 @@ TASKS = {
 }
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description='Compute the seven-task mean used in Table 1 of the paper from raw eval JSON.')
     p.add_argument("reports", nargs="+", type=Path)
     p.add_argument("--allow-subset", action="store_true")
     args = p.parse_args()

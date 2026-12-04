@@ -1,38 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-Ablation.py
-
-Implements Section 3.5 Ablation experiments as 6 groups (one per innovation):
-
-  (1) First-hit search
-  (2) Transport (Gaussian inverse-CDF)
-  (3) Row/Col scaling
-  (4) Multi-stage residual coding
-  (5) Constrained patch
-  (6) Rice coding (entropy coding of theta)
-
-This script runs the full baseline and then ablates each component, producing:
-  - JSON logs for each run
-  - a consolidated JSON + CSV
-  - a LaTeX table snippet for the paper
-  - summary plots (payload MiB, RMSE, task score)
-
-It builds on top of your existing code:
-  - compression_core.py
-  - eval_adapter.py
-and reuses the implementation from experiments.py for correctness.
-
-Usage:
-  python Ablation.py --model_path /path/to/Meta-Llama-3-8B --after_root ./after_ablation --do_eval \
-      --tasks piqa hellaswag --eval_batch_size 1 --max_samples 200
-
-For quick debugging (compress only a few matrices):
-  python Ablation.py ... --matrix_limit 8 --matrix_regex "layer0:.*q_proj"
-
-Notes:
-  - To avoid compressing mutated weights, we load a fresh model for each variant.
-"""
 
 import os
 import csv
@@ -48,7 +14,6 @@ import matplotlib.pyplot as plt
 import compression_core as core
 import eval_adapter
 
-# Reuse the robust ablation-capable compression implementation from experiments.py
 import experiments as exp
 
 
@@ -56,11 +21,8 @@ def mkdir(p: str):
     os.makedirs(p, exist_ok=True)
 
 
-# --- FIX START: Robust JSON Encoder for NumPy 2.0+ ---
 class ExtendedEncoder(json.JSONEncoder):
     def default(self, obj):
-        # Use abstract base classes to handle all numpy integer/float types
-        # accurately without hitting deprecated aliases like np.float_
         if isinstance(obj, np.integer):
             return int(obj)
         elif isinstance(obj, np.floating):
@@ -74,12 +36,10 @@ class ExtendedEncoder(json.JSONEncoder):
         elif isinstance(obj, (torch.device,)):
             return str(obj)
         return super().default(obj)
-# --- FIX END ---
 
 
 def save_json(path: str, obj: Any):
     with open(path, "w", encoding="utf-8") as f:
-        # Use the custom encoder here
         json.dump(obj, f, ensure_ascii=False, indent=2, cls=ExtendedEncoder)
 
 
@@ -144,9 +104,6 @@ def write_csv(path: str, rows: List[Dict[str, Any]], fieldnames: List[str]):
 
 
 def to_latex_table(rows: List[Dict[str, Any]]) -> str:
-    """
-    Create a compact LaTeX table snippet for the paper.
-    """
     headers = ["Variant", "Payload(MiB)", "Patch(%)", "RemainRMSE", "EvalMean"]
     lines = []
     lines.append("\\begin{tabular}{lrrrr}")
@@ -177,12 +134,10 @@ def build_parser():
     p.add_argument("--do_eval", action="store_true")
     p.add_argument("--primary_metric", type=str, default="acc_norm")
 
-    # Subset
     p.add_argument("--matrix_regex", type=str, default=None,
                    help="Regex over 'layer{idx}:<name>' to select matrices.")
     p.add_argument("--matrix_limit", type=int, default=None)
 
-    # Baseline compression params (same defaults as experiments.py)
     p.add_argument("--K", type=int, default=4)
     p.add_argument("--U", type=int, default=16384)
     p.add_argument("--B", type=int, default=4096)
@@ -232,7 +187,6 @@ def main():
         "scale_eps": args.scale_eps,
     }
 
-    # Baseline + 6 ablations (one per innovation)
     suite = [
         ("Full", dict(search_mode="firsthit", transport_kind="gaussian", codec_mode="best")),
 
@@ -254,7 +208,6 @@ def main():
         print(f"[Ablation] Running: {vname}")
         print("=" * 90)
 
-        # Fresh model for each run
         model, tokenizer = exp.load_fresh_model_and_tokenizer(args.model_path, dtype=torch_dtype, device_map=args.device_map)
 
         cfg = copy.deepcopy(base_cfg)
@@ -323,7 +276,6 @@ def main():
 
         exp.release_model(model)
 
-    # Consolidate
     out_json = os.path.join(args.after_root, "ablation_results.json")
     save_json(out_json, results_rows)
 
@@ -332,12 +284,10 @@ def main():
                   "patched_ratio_mean", "remain_rmse_mean", "eval_mean"]
     write_csv(out_csv, results_rows, fieldnames)
 
-    # LaTeX table
     out_tex = os.path.join(args.after_root, "ablation_table.tex")
     with open(out_tex, "w", encoding="utf-8") as f:
         f.write(to_latex_table(results_rows))
 
-    # Plots
     labels = [r["variant"] for r in results_rows]
     plot_bar(os.path.join(plot_root, "ablation_payload_mib.png"),
              "Ablation: Payload Size (MiB)", labels,
